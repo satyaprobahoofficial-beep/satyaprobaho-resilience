@@ -89,10 +89,12 @@ function installCommandConsole(){
    const status=document.createElement('p');status.textContent=data.repairStatus;result.append(status);
    const makeList=(heading,items,field)=>{const h=document.createElement('h3');h.textContent=heading;result.append(h);if(!items.length){const p=document.createElement('p');p.textContent='কিছু পাওয়া যায়নি।';result.append(p);return;}const ul=document.createElement('ul');items.forEach(item=>{const li=document.createElement('li');li.textContent=typeof item==='string'?item:(item.name+': '+item.detail);ul.append(li);});result.append(ul);};
    makeList('শনাক্ত সমস্যা',data.issues||[]);makeList('সমাধানের সুপারিশ',data.recommendations||[]);makeList('সম্পন্ন পদক্ষেপ',data.actionsTaken||[]);
+   if(data.fallbackPlan?.length)makeList('বিকল্প ব্যবস্থা',data.fallbackPlan);
+   if(data.requiredCapabilities?.length)makeList('স্বয়ংক্রিয় মেরামত চালু করতে যা লাগবে',data.requiredCapabilities);
    const next=document.createElement('p');next.textContent='পরবর্তী পদক্ষেপ: '+data.nextSafeStep;result.append(next);
    const time=document.createElement('small');time.textContent='পরীক্ষা: '+new Date(data.checkedAt).toLocaleString('bn-BD');result.append(time);
    document.getElementById('activityList').textContent='কমান্ড: '+data.command+' — '+data.summary;
-  }catch(error){result.textContent='কমান্ড সম্পন্ন হয়নি: '+error.message;result.className='command-result empty compact';}
+  }catch(error){result.textContent='কমান্ড সম্পন্ন হয়নি: '+error.message+'। এই বার্তাটি দেখালে ফলাফল API থেকে পাওয়া যায়নি; কোনো মেরামত সম্পন্ন হয়েছে বলে ধরে নেবেন না।';result.className='command-result empty compact';}
   finally{button.disabled=false;button.textContent='কমান্ড চালান ↗';}
  });
 }
