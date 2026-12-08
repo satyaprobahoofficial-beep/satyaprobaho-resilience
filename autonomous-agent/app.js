@@ -69,6 +69,33 @@ async function runAudit(){
   auditBtn.disabled=false;auditBtn.textContent='আবার অডিট চালান ↗';
  }
 }
+
+function installCommandConsole(){
+ const section=document.createElement('section');section.id='command-center';section.className='section';
+ section.innerHTML='<div class="section-head"><div><div class="eyebrow">NATURAL LANGUAGE COMMANDS</div><h2>এজেন্ট কমান্ড সেন্টার</h2></div><span class="tag pending">Safe diagnostic mode</span></div><form id="agentCommandForm" class="command-form"><label for="agentCommand">আপনার নির্দেশ লিখুন</label><div class="command-entry"><input id="agentCommand" name="command" maxlength="500" placeholder="যেমন: নিউজরুমে কী সমস্যা আছে খুঁজে বের করো" autocomplete="off" required><button id="commandRun" class="primary" type="submit">কমান্ড চালান ↗</button></div><div class="command-examples"><button type="button" data-command="সম্পূর্ণ অডিট চালাও">সম্পূর্ণ অডিট</button><button type="button" data-command="Supabase ও TiDB সমস্যার কারণ দেখাও">ডেটাবেস সমস্যা</button><button type="button" data-command="সমস্যাগুলোর সমাধান পরিকল্পনা দাও">সমাধান পরিকল্পনা</button></div></form><div id="commandResult" class="command-result empty compact" aria-live="polite">কমান্ড দিলে এখানে ফলাফল, শনাক্ত সমস্যা ও পরবর্তী নিরাপদ পদক্ষেপ দেখাবে।</div>';
+ const anchor=document.getElementById('issues');anchor.parentNode.insertBefore(section,anchor);
+ const form=section.querySelector('#agentCommandForm'),input=section.querySelector('#agentCommand'),button=section.querySelector('#commandRun'),result=section.querySelector('#commandResult');
+ section.querySelectorAll('[data-command]').forEach(b=>b.addEventListener('click',()=>{input.value=b.dataset.command;form.requestSubmit();}));
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();if(button.disabled)return;
+  button.disabled=true;button.textContent='কমান্ড চলছে…';result.className='command-result empty compact';result.textContent='লাইভ পরীক্ষা চলছে; কোনো ডেটা পরিবর্তন করা হচ্ছে না…';
+  try{
+   const response=await fetch('/api/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:input.value.trim()})});
+   const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.message||data.error||'কমান্ড ব্যর্থ');
+   result.innerHTML='';
+   const title=document.createElement('b');title.textContent=data.summary;result.append(title);
+   const status=document.createElement('p');status.textContent=data.repairStatus;result.append(status);
+   const makeList=(heading,items,field)=>{const h=document.createElement('h3');h.textContent=heading;result.append(h);if(!items.length){const p=document.createElement('p');p.textContent='কিছু পাওয়া যায়নি।';result.append(p);return;}const ul=document.createElement('ul');items.forEach(item=>{const li=document.createElement('li');li.textContent=typeof item==='string'?item:(item.name+': '+item.detail);ul.append(li);});result.append(ul);};
+   makeList('শনাক্ত সমস্যা',data.issues||[]);makeList('সমাধানের সুপারিশ',data.recommendations||[]);makeList('সম্পন্ন পদক্ষেপ',data.actionsTaken||[]);
+   const next=document.createElement('p');next.textContent='পরবর্তী পদক্ষেপ: '+data.nextSafeStep;result.append(next);
+   const time=document.createElement('small');time.textContent='পরীক্ষা: '+new Date(data.checkedAt).toLocaleString('bn-BD');result.append(time);
+   document.getElementById('activityList').textContent='কমান্ড: '+data.command+' — '+data.summary;
+  }catch(error){result.textContent='কমান্ড সম্পন্ন হয়নি: '+error.message;result.className='command-result empty compact';}
+  finally{button.disabled=false;button.textContent='কমান্ড চালান ↗';}
+ });
+}
+installCommandConsole();
+
 auditBtn.addEventListener('click',runAudit);
 // Run a read-only audit automatically so the dashboard does not remain in
 // the misleading "Agent not activated" state until the user clicks a button.
