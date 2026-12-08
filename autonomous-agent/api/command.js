@@ -1,7 +1,7 @@
 const { Client } = require("pg");
 const BASE="https://satyaprobaho.satyaprobaho.workers.dev";
 const SUPABASE_URL="https://lqyxzdiklwzashcxhaww.supabase.co";
-const SUPABASE_KEY="sb_publishable_8_lb5WSP1EerYUZFrrACmw_xxuGpOxp";
+const SUPABASE_KEY=process.env.SUPABASE_PUBLISHABLE_KEY||"sb_publishable_8_lb5WSP1EerYUZFrrACmw_xxuGpOxp";
 const EXPECTED={news:["id","title","body","category","published","created_at"],imported_headlines:["id","source","source_url","title","published_at","collected_at","content_text"],video_studio_jobs:["id","news_id","title","content_snapshot","video_storage_path","status","created_at"]};
 async function probe(url,headers={}){
  const started=Date.now();
@@ -9,6 +9,7 @@ async function probe(url,headers={}){
  catch(e){return {url,status:0,ok:false,ms:Date.now()-started,error:String(e&&e.message||e).slice(0,180)};}
 }
 async function tidb(){
+ const started=Date.now();
  const {TIDB_HOST,TIDB_PORT,TIDB_USER,TIDB_PASSWORD,TIDB_DATABASE}=process.env;
  if(!TIDB_HOST||!TIDB_USER||!TIDB_PASSWORD||!TIDB_DATABASE)return {ok:false,name:"TiDB connection",detail:"TiDB server environment variables অসম্পূর্ণ।"};
  const c=new Client({host:TIDB_HOST,port:Number(TIDB_PORT||5432),user:TIDB_USER,password:TIDB_PASSWORD,database:TIDB_DATABASE,ssl:{rejectUnauthorized:true},connectionTimeoutMillis:6000,query_timeout:6000,statement_timeout:5000,application_name:"satya-agent-command"});
@@ -18,14 +19,16 @@ async function tidb(){
   const r=await c.query("select table_name,column_name from information_schema.columns where table_schema='public' and table_name=any($1::text[])",[names]);
   const found=new Map();for(const x of r.rows){if(!found.has(x.table_name))found.set(x.table_name,new Set());found.get(x.table_name).add(x.column_name);}
   const missing=names.filter(n=>!EXPECTED[n].every(col=>(found.get(n)||new Set()).has(col)));
-  return {ok:true,connected:true,latencyMs:Date.now(),missing,schemaMigrated:missing.length===0};
+  return {ok:true,connected:true,latencyMs:Date.now()-started,missing,schemaMigrated:missing.length===0};
  }catch(e){return {ok:false,name:"TiDB connection",detail:"TiDB সংযোগ ব্যর্থ ("+String(e.code||e.name||"connection error")+")."};}
  finally{try{await c.end();}catch(_){}}
 }
 module.exports=async function handler(req,res){
  if(req.method!=="POST"){res.setHeader("Allow","POST");return res.status(405).json({ok:false,error:"METHOD_NOT_ALLOWED"});}
  res.setHeader("Cache-Control","no-store, max-age=0");res.setHeader("X-Content-Type-Options","nosniff");
- const raw=typeof req.body?.command==="string"?req.body.command.trim():"";
+ let payload=req.body;
+ if(typeof payload==="string"){try{payload=JSON.parse(payload);}catch(_){payload={};}}
+ const raw=typeof payload?.command==="string"?payload.command.trim():"";
  if(!raw||raw.length>500)return res.status(400).json({ok:false,error:"COMMAND_REQUIRED",message:"একটি কমান্ড লিখুন (সর্বোচ্চ ৫০০ অক্ষর)।"});
  const lower=raw.toLowerCase();
  const kind=/repair|fix|সমাধান|ঠিক কর|মেরামত/.test(lower)?"repair":/diagnos|কেন|কারণ|সমস্যা/.test(lower)?"diagnose":/status|অবস্থা|কি চলছে/.test(lower)?"status":"audit";
@@ -53,8 +56,11 @@ module.exports=async function handler(req,res){
    summary:issues.length?issues.length+"টি সমস্যা/অসম্পূর্ণতা শনাক্ত হয়েছে।":"বর্তমান পরীক্ষায় কোনো ব্যর্থ check পাওয়া যায়নি।",
    issues,recommendations,
    actionsTaken:["কমান্ড API থেকে সরাসরি Worker, Supabase ও TiDB পরীক্ষা করা হয়েছে; নিজের Vercel API-তে internal fetch প্রয়োজন হয়নি।","কোনো ডেটা, টোকেন, production configuration বা social post পরিবর্তন করা হয়নি।"],
-   repairStatus:kind==="repair"?"সমস্যা শনাক্ত হয়েছে, তবে এই সংস্করণে write/repair action সক্রিয় নয়। backup ও অনুমোদিত migration executor ছাড়া production data পরিবর্তন করা হবে না।":"Read-only diagnosis completed.",
-   nextSafeStep:"প্রথমে Supabase backup/export; এরপর TiDB schema ও data migration; row-count/checksum parity যাচাইয়ের পর Newsroom cutover plan।",
+   executionState:kind==="repair"?"blocked_missing_executor":"diagnosed",
+   repairStatus:kind==="repair"?"মেরামতের অনুরোধ শনাক্ত হয়েছে, কিন্তু এই ড্যাশবোর্ডে এখনো নিরাপদ write-executor সংযুক্ত নেই। তাই কোনো পরিবর্তন করা হয়নি।":"Read-only diagnosis completed; no production changes made.",
+   requiredCapabilities:kind==="repair"?["সীমিত-অনুমতির GitHub code editor","Vercel preview deploy ও rollback access","TiDB migration runner এবং backup/restore যাচাই","প্রতিটি পরিবর্তনের আগে অনুমোদন ও audit log"]:[],
+   fallbackPlan:supa.status===402?["Supabase-এ HTTP 402 থাকা অবস্থায় TiDB-কে live database হিসেবে চালু করবেন না; সেখানে core table/data নেই।","Worker-এর বর্তমান public static/cache output সাময়িকভাবে চালু রাখুন; newsroom write/login-কে সচল বলে দেখাবেন না।","Supabase owner-side backup/export অথবা provider quota পুনরুদ্ধারের পর সম্পূর্ণ schema, policies, functions ও data TiDB-তে migrate করুন।","row-count, checksum, sample article, login ও queue parity যাচাইয়ের পরই cutover করুন।"]:[],
+   nextSafeStep:"Supabase quota recovery বা verified owner-side export → TiDB পূর্ণ schema/data migration → parity ও login/queue tests → অনুমোদিত একবারের cutover।",
    diagnostics:{worker:home.status,robots:robots.status,sitemap:sitemap.status,newsSitemap:newsmap.status,newsSitemapCount:checks[3].locationCount,supabaseStatus:supa.status,tidbConnected:!!db.ok,tidbSchemaMigrated:!!db.schemaMigrated}
   });
  }catch(error){
