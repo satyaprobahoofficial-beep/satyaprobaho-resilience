@@ -1,46 +1,63 @@
-const ALLOWED = new Set(["audit","diagnose","status","repair"]);
-module.exports = async function handler(req,res){
+const { Client } = require("pg");
+const BASE="https://satyaprobaho.satyaprobaho.workers.dev";
+const SUPABASE_URL="https://lqyxzdiklwzashcxhaww.supabase.co";
+const SUPABASE_KEY="sb_publishable_8_lb5WSP1EerYUZFrrACmw_xxuGpOxp";
+const EXPECTED={news:["id","title","body","category","published","created_at"],imported_headlines:["id","source","source_url","title","published_at","collected_at","content_text"],video_studio_jobs:["id","news_id","title","content_snapshot","video_storage_path","status","created_at"]};
+async function probe(url,headers={}){
+ const started=Date.now();
+ try{const r=await fetch(url,{headers,signal:AbortSignal.timeout(9000),redirect:"follow"});const body=await r.text();return {url,status:r.status,ok:r.ok,ms:Date.now()-started,body};}
+ catch(e){return {url,status:0,ok:false,ms:Date.now()-started,error:String(e&&e.message||e).slice(0,180)};}
+}
+async function tidb(){
+ const {TIDB_HOST,TIDB_PORT,TIDB_USER,TIDB_PASSWORD,TIDB_DATABASE}=process.env;
+ if(!TIDB_HOST||!TIDB_USER||!TIDB_PASSWORD||!TIDB_DATABASE)return {ok:false,name:"TiDB connection",detail:"TiDB server environment variables অসম্পূর্ণ।"};
+ const c=new Client({host:TIDB_HOST,port:Number(TIDB_PORT||5432),user:TIDB_USER,password:TIDB_PASSWORD,database:TIDB_DATABASE,ssl:{rejectUnauthorized:true},connectionTimeoutMillis:6000,query_timeout:6000,statement_timeout:5000,application_name:"satya-agent-command"});
+ try{
+  await c.connect();
+  const names=Object.keys(EXPECTED);
+  const r=await c.query("select table_name,column_name from information_schema.columns where table_schema='public' and table_name=any($1::text[])",[names]);
+  const found=new Map();for(const x of r.rows){if(!found.has(x.table_name))found.set(x.table_name,new Set());found.get(x.table_name).add(x.column_name);}
+  const missing=names.filter(n=>!EXPECTED[n].every(col=>(found.get(n)||new Set()).has(col)));
+  return {ok:true,connected:true,latencyMs:Date.now(),missing,schemaMigrated:missing.length===0};
+ }catch(e){return {ok:false,name:"TiDB connection",detail:"TiDB সংযোগ ব্যর্থ ("+String(e.code||e.name||"connection error")+")."};}
+ finally{try{await c.end();}catch(_){}}
+}
+module.exports=async function handler(req,res){
  if(req.method!=="POST"){res.setHeader("Allow","POST");return res.status(405).json({ok:false,error:"METHOD_NOT_ALLOWED"});}
- res.setHeader("Cache-Control","no-store, max-age=0");
- res.setHeader("X-Content-Type-Options","nosniff");
+ res.setHeader("Cache-Control","no-store, max-age=0");res.setHeader("X-Content-Type-Options","nosniff");
  const raw=typeof req.body?.command==="string"?req.body.command.trim():"";
  if(!raw||raw.length>500)return res.status(400).json({ok:false,error:"COMMAND_REQUIRED",message:"একটি কমান্ড লিখুন (সর্বোচ্চ ৫০০ অক্ষর)।"});
  const lower=raw.toLowerCase();
  const kind=/repair|fix|সমাধান|ঠিক কর|মেরামত/.test(lower)?"repair":/diagnos|কেন|কারণ|সমস্যা/.test(lower)?"diagnose":/status|অবস্থা|কি চলছে/.test(lower)?"status":"audit";
- if(!ALLOWED.has(kind))return res.status(400).json({ok:false,error:"COMMAND_NOT_SUPPORTED"});
- const base=(process.env.VERCEL_URL?("https://"+process.env.VERCEL_URL):"");
  try{
-  const origin=base||"https://satyaprobaho-autonomous-agent.vercel.app";
-  const [siteResponse,dbResponse]=await Promise.all([
-   fetch(origin+"/api/health",{headers:{"cache-control":"no-cache"},signal:AbortSignal.timeout(15000)}),
-   fetch(origin+"/api/tidb-health",{headers:{"cache-control":"no-cache"},signal:AbortSignal.timeout(10000)})
+  const u=new URL("/rest/v1/imported_headlines?select=id&limit=1",SUPABASE_URL);
+  const [home,robots,sitemap,newsmap,supa,db]=await Promise.all([
+   probe(BASE+"/"),probe(BASE+"/robots.txt"),probe(BASE+"/sitemap.xml"),probe(BASE+"/news-sitemap.xml"),
+   probe(u.toString(),{apikey:SUPABASE_KEY}),tidb()
   ]);
-  const site=siteResponse.ok?await siteResponse.json():null;
-  const db=dbResponse.ok?await dbResponse.json():{ok:false,code:"TIDB_HEALTH_UNAVAILABLE",message:"TiDB health endpoint unavailable"};
-  if(!site)return res.status(502).json({ok:false,error:"AUDIT_FAILED",message:"স্বাস্থ্য পরীক্ষা সম্পন্ন হয়নি; পরে আবার চেষ্টা করুন।"});
-  const issues=[];
-  for(const c of site.checks||[])if(!c.ok)issues.push({severity:c.status===402?"critical":"warning",name:c.name,detail:c.note||c.error||("HTTP "+(c.status||"unknown"))});
-  if(!db.ok)issues.push({severity:"critical",name:"TiDB connection",detail:db.message||db.code});
-  else if(!db.schemaMigrated)issues.push({severity:"critical",name:"TiDB schema incomplete",detail:"প্রয়োজনীয় application table/column নেই; migration এখনো করা হয়নি।"});
-  else if(!db.dataParityVerified)issues.push({severity:"warning",name:"Database parity",detail:"Supabase ও TiDB-এর row/data parity যাচাই হয়নি।"});
+  const checks=[
+   {name:"Worker homepage",...home},{name:"robots.txt",...robots},{name:"sitemap.xml",...sitemap},
+   {name:"news-sitemap.xml",...newsmap,locationCount:((newsmap.body||"").match(/<loc>/gi)||[]).length},
+   {name:"Supabase Data API",...supa,note:supa.status===402?"HTTP 402: exceed_egress_quota; anon policy পরিবর্তনে ঠিক হবে না.":supa.ok?"Data API responded successfully.":"Data API response unsuccessful."}
+  ];
+  const issues=checks.filter(x=>!x.ok).map(x=>({severity:x.status===402?"critical":"warning",name:x.name,detail:x.note||x.error||("HTTP "+x.status)}));
+  if(checks[3].locationCount===0)issues.push({severity:"warning",name:"News sitemap articles",detail:"news-sitemap.xml-এ কোনো সংবাদ URL নেই।"});
+  if(!db.ok)issues.push({severity:"critical",name:"TiDB connection",detail:db.detail});
+  else if(!db.schemaMigrated)issues.push({severity:"critical",name:"TiDB schema incomplete",detail:"প্রয়োজনীয় ৩টি application table/column এখনো তৈরি হয়নি।"});
   const recommendations=[];
-  for(const i of issues){
-   if(i.name==="Supabase Data API"&&/402/.test(i.detail))recommendations.push("Supabase organization quota exceed_egress_quota: billing/usage restriction; anon policy বদলে ঠিক হবে না। বর্তমান backup ও export যাচাই করে database cutover plan প্রয়োজন।");
-   if(i.name==="TiDB schema incomplete")recommendations.push("Supabase schema, constraints, indexes, RLS-equivalent access, functions ও row data inventory করে staged migration + row-count/checksum parity test চালাতে হবে।");
-   if(i.name==="news-sitemap.xml")recommendations.push("Worker deployment এবং news-sitemap generator পরীক্ষা করুন; sitemap-এ live article URL না আসা পর্যন্ত SEO coverage অসম্পূর্ণ।");
-   if(i.name==="Sitemap article URL")recommendations.push("প্রকাশিত article detail route ও full Bengali body rendering পরীক্ষা করুন।");
-   if(i.name==="Deplexo Health API")recommendations.push("Deplexo Health API endpoint ও authentication contract configure না থাকায় এই integration এখনো পরীক্ষিত নয়।");
-  }
-  const repairRequested=kind==="repair";
+  if(supa.status===402)recommendations.push("Supabase quota restriction (HTTP 402): আগে নিরাপদ backup/export, তারপর TiDB-তে schema ও data migration এবং row-count/checksum parity যাচাই।");
+  if(db.ok&&!db.schemaMigrated)recommendations.push("TiDB-তে news, imported_headlines ও video_studio_jobs-এর schema তৈরি করে constraints/indexes/access controls যাচাই করতে হবে।");
+  if(checks[3].locationCount===0)recommendations.push("Cloudflare Worker deployment ও news-sitemap generator পরীক্ষা করে প্রকাশিত সংবাদ URL অন্তর্ভুক্ত করতে হবে।");
   return res.status(200).json({
-   ok:true,command:raw,intent:kind,checkedAt:site.checkedAt||new Date().toISOString(),
-   summary:issues.length?issues.length+"টি সমস্যা/অসম্পূর্ণতা শনাক্ত হয়েছে।":"বর্তমান অডিটে কোনো ব্যর্থ check পাওয়া যায়নি।",
+   ok:true,command:raw,intent:kind,checkedAt:new Date().toISOString(),
+   summary:issues.length?issues.length+"টি সমস্যা/অসম্পূর্ণতা শনাক্ত হয়েছে।":"বর্তমান পরীক্ষায় কোনো ব্যর্থ check পাওয়া যায়নি।",
    issues,recommendations,
-   actionsTaken:["Live website/Supabase/TiDB read-only diagnostics চালানো হয়েছে।","কোনো database row, token, production configuration বা social post পরিবর্তন করা হয়নি।"],
-   repairStatus:repairRequested?"পরিবর্তনকারী repair এখনো চালানো হয়নি: প্রতিটি fix-এর জন্য আলাদা least-privilege integration, backup ও approval gate প্রয়োজন।":"Read-only diagnosis completed.",
-   nextSafeStep:repairRequested?"প্রথমে Supabase থেকে backup/export এবং TiDB schema/data parity plan; তারপর আলাদা অনুমোদিত migration action।":"যে সমস্যা দেখানো হয়েছে, সেটির জন্য 'সমাধান পরিকল্পনা' কমান্ড দিন।"
+   actionsTaken:["কমান্ড API থেকে সরাসরি Worker, Supabase ও TiDB পরীক্ষা করা হয়েছে; নিজের Vercel API-তে internal fetch প্রয়োজন হয়নি।","কোনো ডেটা, টোকেন, production configuration বা social post পরিবর্তন করা হয়নি।"],
+   repairStatus:kind==="repair"?"সমস্যা শনাক্ত হয়েছে, তবে এই সংস্করণে write/repair action সক্রিয় নয়। backup ও অনুমোদিত migration executor ছাড়া production data পরিবর্তন করা হবে না।":"Read-only diagnosis completed.",
+   nextSafeStep:"প্রথমে Supabase backup/export; এরপর TiDB schema ও data migration; row-count/checksum parity যাচাইয়ের পর Newsroom cutover plan।",
+   diagnostics:{worker:home.status,robots:robots.status,sitemap:sitemap.status,newsSitemap:newsmap.status,newsSitemapCount:checks[3].locationCount,supabaseStatus:supa.status,tidbConnected:!!db.ok,tidbSchemaMigrated:!!db.schemaMigrated}
   });
  }catch(error){
-  return res.status(503).json({ok:false,error:"COMMAND_EXECUTION_FAILED",message:"কমান্ড চালানো যায়নি। Health APIs বা নেটওয়ার্ক সংযোগ পরীক্ষা করুন।"});
+  return res.status(503).json({ok:false,error:"COMMAND_EXECUTION_FAILED",message:"কমান্ড API-তে অভ্যন্তরীণ ত্রুটি হয়েছে।",detail:String(error&&error.message||error).slice(0,200)});
  }
 };
