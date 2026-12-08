@@ -7,7 +7,7 @@ Standalone operations dashboard for the Satyaprobaho recovery programme.
 - Read-only website / SEO probes for the public Worker.
 - Server-side TiDB connectivity probe using the PostgreSQL-compatible endpoint and TLS certificate validation.
 - TiDB credentials are read only from Vercel server-side environment variables; never sent to the browser or written to logs.
-- The TiDB health route runs only a read-only SELECT and closes the connection after each probe.
+- The TiDB health route runs only read-only SELECT statements, returns aggregate newsroom/video/social queue counts, and closes the connection after each probe.
 - Explicitly displays unverified integrations as pending; no fabricated connection states.
 - Facebook and YouTube publishing remains manual-only.
 
