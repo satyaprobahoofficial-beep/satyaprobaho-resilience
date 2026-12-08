@@ -9,16 +9,9 @@ module.exports=async function handler(req,res){
  const started=Date.now();
  try{
   await client.connect();
-  const result=await client.query(`select current_database() as database,current_user as db_user,now() as checked_at,
-   (select count(*)::int from public.news where published is true and deleted_at is null) as "publishedNews",
-   (select count(*)::int from public.imported_headlines) as "importedHeadlines",
-   (select count(*)::int from public.video_studio_jobs where status='failed') as "videoFailed",
-   (select count(*)::int from public.facebook_video_queue where status='failed') as "facebookVideoFailed",
-   (select count(*)::int from public.facebook_video_queue where status='uploading') as "facebookUploading",
-   (select count(*)::int from public.facebook_post_log where status='failed') as "facebookPostFailed",
-   (select count(*)::int from public.youtube_news_queue where status='pending') as "youtubePending",
-   (select count(*)::int from public.youtube_news_queue where status='uploaded') as "youtubeUploaded"`);
-  const row=result.rows[0];return res.status(200).json({ok:true,configured:true,connected:true,latencyMs:Date.now()-started,database:row.database,user:row.db_user,checkedAt:row.checked_at,publishedNews:row.publishedNews,importedHeadlines:row.importedHeadlines,videoFailed:row.videoFailed,facebookVideoFailed:row.facebookVideoFailed,facebookUploading:row.facebookUploading,facebookPostFailed:row.facebookPostFailed,youtubePending:row.youtubePending,youtubeUploaded:row.youtubeUploaded});
+  const result=await client.query(`select current_database() as database,current_user as db_user,now() as checked_at,(select count(*)::int from information_schema.tables where table_schema='public' and table_type='BASE TABLE') as public_table_count`);
+  const row=result.rows[0],count=Number(row.public_table_count||0);
+  return res.status(200).json({ok:true,configured:true,connected:true,latencyMs:Date.now()-started,database:row.database,user:row.db_user,checkedAt:row.checked_at,publicTableCount:count,schemaMigrated:count>0});
  }catch(error){const code=safeErrorCode(error);return res.status(503).json({ok:false,configured:true,connected:false,latencyMs:Date.now()-started,code,message:code==="AUTH_FAILED"?"TiDB rejected the configured database credentials.":code==="DATABASE_NOT_FOUND"?"The configured database name was not found.":code==="TLS_CERTIFICATE_ERROR"?"TLS certificate validation failed.":"TiDB connection could not be completed. Check endpoint, network access and cluster status."});}
  finally{try{await client.end();}catch(_){}}
 };
