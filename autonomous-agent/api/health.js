@@ -1,21 +1,30 @@
 const BASE = "https://satyaprobaho.satyaprobaho.workers.dev";
-const UA = "SatyaprobahoHealthAgent/1.0 (+https://satyaprobaho-autonomous-agent.vercel.app)";
-async function probe(path, userAgent = UA) {
+const SUPABASE_URL = "https://lqyxzdiklwzashcxhaww.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_8_lb5WSP1EerYUZFrrACmw_xxuGpOxp";
+const UA = "SatyaprobahoHealthAgent/1.1 (+https://satyaprobaho-autonomous-agent.vercel.app)";
+async function probeUrl(url, headers = {}, userAgent = UA) {
   const started = Date.now();
   try {
-    const response = await fetch(BASE + path, { headers: { "user-agent": userAgent }, signal: AbortSignal.timeout(9000), redirect: "follow" });
+    const response = await fetch(url, { headers: { "user-agent": userAgent, ...headers }, signal: AbortSignal.timeout(9000), redirect: "follow" });
     const body = await response.text();
-    return { url: BASE + path, status: response.status, ok: response.ok, ms: Date.now() - started, contentType: response.headers.get("content-type") || "", bytes: new TextEncoder().encode(body).length, body };
+    return { url, status: response.status, ok: response.ok, ms: Date.now() - started, contentType: response.headers.get("content-type") || "", bytes: new TextEncoder().encode(body).length, body };
   } catch (error) {
-    return { url: BASE + path, status: 0, ok: false, ms: Date.now() - started, error: String(error).slice(0, 180) };
+    return { url, status: 0, ok: false, ms: Date.now() - started, error: String(error).slice(0, 180) };
   }
+}
+async function probe(path, userAgent = UA) {
+  return probeUrl(BASE + path, {}, userAgent);
 }
 module.exports = async function handler(req, res) {
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   res.setHeader("Cache-Control", "no-store");
-  const [home, robots, sitemap, newsSitemap, googlebotHome] = await Promise.all([
+  const importedUrl = new URL("/rest/v1/imported_headlines", SUPABASE_URL);
+  importedUrl.searchParams.set("select", "id");
+  importedUrl.searchParams.set("limit", "1");
+  const [home, robots, sitemap, newsSitemap, googlebotHome, supabaseApi] = await Promise.all([
     probe("/"), probe("/robots.txt"), probe("/sitemap.xml"), probe("/news-sitemap.xml"),
-    probe("/", "Googlebot")
+    probe("/", "Googlebot"),
+    probeUrl(importedUrl.toString(), { apikey: SUPABASE_PUBLISHABLE_KEY })
   ]);
   const html = home.body || "";
   const canonical = /<link[^>]+rel=["']canonical["'][^>]+href=["'][^"']+["']/i.test(html) || /<link[^>]+href=["'][^"']+["'][^>]+rel=["']canonical["']/i.test(html);
@@ -34,6 +43,10 @@ module.exports = async function handler(req, res) {
     } catch (e) { article = { url: locs[0], status: 0, ok: false, error: String(e).slice(0, 160) }; }
   }
   const clean = x => { if (!x) return null; const { body, ...safe } = x; return safe; };
+  const quotaNote = supabaseApi.status === 402
+    ? "HTTP 402: organization quota restriction (exceed_egress_quota). Changing anon SELECT policy cannot bypass this billing-level restriction."
+    : supabaseApi.ok ? "Data API responded successfully."
+    : "Data API did not return a successful response; inspect status and project quota.";
   return res.status(200).json({
     checkedAt: new Date().toISOString(),
     checks: [
@@ -44,6 +57,7 @@ module.exports = async function handler(req, res) {
       { name: "Sitemap article URL", ...(article || { ok: false, status: 0, error: "No article URL found in news-sitemap.xml" }) },
       { name: "Canonical ও noindex", ok: home.ok && canonical && !noindex, canonical, noindex, status: home.status },
       { name: "Googlebot response", ...clean(googlebotHome) },
+      { name: "Supabase Data API", ...clean(supabaseApi), note: quotaNote },
       { name: "Deplexo Health API", ok: false, status: 0, note: "Health API endpoint/contract is not configured; not tested" }
     ]
   });
