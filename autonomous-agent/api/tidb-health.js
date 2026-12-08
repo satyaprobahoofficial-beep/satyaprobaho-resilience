@@ -1,5 +1,17 @@
 const { Client } = require("pg");
-function safeErrorCode(error){const code=String(error&&(error.code||error.name)||"UNKNOWN");if(["ENOTFOUND","ECONNREFUSED","ETIMEDOUT","EHOSTUNREACH","ECONNRESET"].includes(code))return code;if(code==="28P01"||code==="28000")return "AUTH_FAILED";if(code==="3D000")return "DATABASE_NOT_FOUND";if(["SELF_SIGNED_CERT_IN_CHAIN","CERT_HAS_EXPIRED","UNABLE_TO_VERIFY_LEAF_SIGNATURE"].includes(code))return "TLS_CERTIFICATE_ERROR";return "CONNECTION_FAILED";}
+const EXPECTED = {
+  news: ["id","title","body","category","published","created_at"],
+  imported_headlines: ["id","source","source_url","title","published_at","collected_at","content_text"],
+  video_studio_jobs: ["id","news_id","title","content_snapshot","video_storage_path","status","created_at"]
+};
+function safeErrorCode(error){
+ const code=String(error&&(error.code||error.name)||"UNKNOWN");
+ if(["ENOTFOUND","ECONNREFUSED","ETIMEDOUT","EHOSTUNREACH","ECONNRESET"].includes(code))return code;
+ if(code==="28P01"||code==="28000")return "AUTH_FAILED";
+ if(code==="3D000")return "DATABASE_NOT_FOUND";
+ if(["SELF_SIGNED_CERT_IN_CHAIN","CERT_HAS_EXPIRED","UNABLE_TO_VERIFY_LEAF_SIGNATURE"].includes(code))return "TLS_CERTIFICATE_ERROR";
+ return "CONNECTION_FAILED";
+}
 module.exports=async function handler(req,res){
  if(req.method!=="GET"){res.setHeader("Allow","GET");return res.status(405).json({ok:false,error:"METHOD_NOT_ALLOWED"});}
  res.setHeader("Cache-Control","no-store, max-age=0");res.setHeader("X-Content-Type-Options","nosniff");
@@ -9,9 +21,34 @@ module.exports=async function handler(req,res){
  const started=Date.now();
  try{
   await client.connect();
-  const result=await client.query(`select current_database() as database,current_user as db_user,now() as checked_at,(select count(*)::int from information_schema.tables where table_schema='public' and table_type='BASE TABLE') as public_table_count`);
-  const row=result.rows[0],count=Number(row.public_table_count||0);
-  return res.status(200).json({ok:true,configured:true,connected:true,latencyMs:Date.now()-started,database:row.database,user:row.db_user,checkedAt:row.checked_at,publicTableCount:count,schemaMigrated:count>0});
- }catch(error){const code=safeErrorCode(error);return res.status(503).json({ok:false,configured:true,connected:false,latencyMs:Date.now()-started,code,message:code==="AUTH_FAILED"?"TiDB rejected the configured database credentials.":code==="DATABASE_NOT_FOUND"?"The configured database name was not found.":code==="TLS_CERTIFICATE_ERROR"?"TLS certificate validation failed.":"TiDB connection could not be completed. Check endpoint, network access and cluster status."});}
- finally{try{await client.end();}catch(_){}}
+  const names=Object.keys(EXPECTED);
+  const tableResult=await client.query("select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE' and table_name = any($1::text[])",[names]);
+  const present=tableResult.rows.map(row=>row.table_name);
+  const columnResult=await client.query("select table_name,column_name from information_schema.columns where table_schema='public' and table_name = any($1::text[])",[names]);
+  const columns=new Map();
+  for(const row of columnResult.rows){if(!columns.has(row.table_name))columns.set(row.table_name,new Set());columns.get(row.table_name).add(row.column_name);}
+  const missingColumns={};
+  for(const [table,required] of Object.entries(EXPECTED)){
+   const available=columns.get(table)||new Set();
+   const missing=required.filter(column=>!available.has(column));
+   if(!present.includes(table)||missing.length)missingColumns[table]=missing.length?missing:(required.slice());
+  }
+  const rowCounts={};
+  for(const table of present){
+   if(!names.includes(table))continue;
+   const count=await client.query('select count(*)::bigint as total from public."'+table+'"');
+   rowCounts[table]=Number(count.rows[0].total);
+  }
+  const schemaMigrated=Object.keys(missingColumns).length===0;
+  return res.status(200).json({
+   ok:true,configured:true,connected:true,latencyMs:Date.now()-started,database:TIDB_DATABASE,
+   checkedAt:new Date().toISOString(),publicTableCount:present.length,expectedTables:names,
+   presentTables:present,missingColumns,schemaMigrated,rowCounts,
+   dataParityVerified:false,
+   note:"Schema presence and TiDB row counts are checked read-only. Supabase-to-TiDB data parity has not been verified."
+  });
+ }catch(error){
+  const code=safeErrorCode(error);
+  return res.status(503).json({ok:false,configured:true,connected:false,latencyMs:Date.now()-started,code,message:code==="AUTH_FAILED"?"TiDB rejected the configured database credentials.":code==="DATABASE_NOT_FOUND"?"The configured database name was not found.":code==="TLS_CERTIFICATE_ERROR"?"TLS certificate validation failed.":"TiDB connection could not be completed. Check endpoint, network access and cluster status."});
+ }finally{try{await client.end();}catch(_){}}
 };
