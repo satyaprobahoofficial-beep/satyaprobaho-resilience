@@ -83,7 +83,7 @@ function installCommandConsole(){
   button.disabled=true;button.textContent='কমান্ড চলছে…';result.className='command-result empty compact';result.textContent='লাইভ পরীক্ষা চলছে; কোনো ডেটা পরিবর্তন করা হচ্ছে না…';
   try{
    const response=await fetch('/api/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:input.value.trim()})});
-   const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.message||data.error||'কমান্ড ব্যর্থ');
+   const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.message||(data.detail?data.message+' ('+data.detail+')':data.error)||'কমান্ড ব্যর্থ');
    result.innerHTML='';
    const title=document.createElement('b');title.textContent=data.summary;result.append(title);
    const status=document.createElement('p');status.textContent=data.repairStatus;result.append(status);
