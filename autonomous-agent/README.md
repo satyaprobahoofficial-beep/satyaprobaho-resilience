@@ -1,23 +1,27 @@
 # Satyaprobaho Autonomous Agent Dashboard
 
-Standalone operations dashboard shell for the Satyaprobaho recovery programme.
+Standalone operations dashboard for the Satyaprobaho recovery programme.
 
-## Current scope
-- Evidence-first dashboard UI for GitHub, CircleCI, Cloudflare, TiDB, Supabase, Vercel, YouTube and Facebook.
-- SEO / website check register and audit activity area.
-- Explicitly displays unverified integrations as pending; it does not fabricate live connection status.
-- No secrets, tokens, service-role keys or OAuth credentials are embedded in the frontend.
+## Current implementation
+- Evidence-first dashboard for GitHub, CircleCI, Cloudflare, TiDB, Supabase, Vercel, YouTube and Facebook.
+- Read-only website / SEO probes for the public Worker.
+- Server-side TiDB connectivity probe using the PostgreSQL-compatible endpoint and TLS certificate validation.
+- TiDB credentials are read only from Vercel server-side environment variables; never sent to the browser or written to logs.
+- The TiDB health route runs only a read-only SELECT and closes the connection after each probe.
+- Explicitly displays unverified integrations as pending; no fabricated connection states.
+- Facebook and YouTube publishing remains manual-only.
 
-## Important: backend not yet activated
-This is currently a static dashboard shell, not an autonomous repair agent. Live checks and repair actions require a separately deployed authenticated backend/agent runtime, provider credentials stored as server-side secrets, and an AI model connection. The frontend must never receive provider secrets.
+## Required Vercel environment variables
+- `TIDB_HOST`
+- `TIDB_PORT` (5432)
+- `TIDB_USER`
+- `TIDB_PASSWORD` (sensitive secret)
+- `TIDB_DATABASE`
 
-## Safety requirements for the backend
-- Admin authentication and role-based authorization.
-- Secret redaction in all logs and outputs.
-- Read-only audit by default; backups before changes.
-- Human approval for production deploys, destructive database changes, paid services, DNS changes, token rotation, and external social publishing.
-- Facebook and YouTube remain manual-publish only.
-- Idempotent repair jobs, durable job state, retry limits, audit trail and rollback support.
+Do not put credentials in source control, frontend code, query strings, or logs.
 
-## Hosting
-This folder is intended to be deployed as a separate Vercel project with root directory autonomous-agent. Static output is the project root. No production project or custom domain is modified by this folder.
+## Deployment
+Deploy this folder as a separate Vercel project with root directory `autonomous-agent`. Install dependencies from `package.json`. The dashboard should be protected by Vercel SSO. API routes are read-only.
+
+## Not yet implemented
+No automated production repairs, schema migration, social publishing, or autonomous AI decision execution is enabled. Those actions require tested provider APIs, durable job state, backups, and approval gates.
