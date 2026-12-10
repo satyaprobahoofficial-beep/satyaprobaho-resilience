@@ -29,12 +29,12 @@ module.exports = async function handler(req, res) {
   const html = home.body || "";
   const canonical = /<link[^>]+rel=["']canonical["'][^>]+href=["'][^"']+["']/i.test(html) || /<link[^>]+href=["'][^"']+["'][^>]+rel=["']canonical["']/i.test(html);
   const noindex = /<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noindex/i.test(html) || /<meta[^>]+content=["'][^"']*noindex[^"']*["'][^>]+name=["']robots["']/i.test(html);
-  const extractLocations = body => [...(body || "").matchAll(/<loc>\\s*(https?:\\/\\/[^<]+)\\s*<\\/loc>/gi)].map(m => m[1].trim());
+  const extractLocations = body => [...(body || "").matchAll(/<loc>\s*(https?:\/\/[^<]+)\s*<\/loc>/gi)].map(m => m[1].trim());
   const newsLocs = extractLocations(newsSitemap.body);
   const sitemapLocs = extractLocations(sitemap.body);
   // Google News sitemap only contains very recent original stories; use the
   // regular sitemap to verify article routing when no fresh News URLs exist.
-  const locs = newsLocs.length ? newsLocs : sitemapLocs.filter(url => /\\/article\\//i.test(url));
+  const locs = newsLocs.length ? newsLocs : sitemapLocs.filter(url => /\/article\//i.test(url));
   let article = null;
   if (locs.length) {
     try {
