@@ -38,9 +38,9 @@ module.exports=async function handler(req,res){
    probe(BASE+"/"),probe(BASE+"/robots.txt"),probe(BASE+"/sitemap.xml"),probe(BASE+"/news-sitemap.xml"),
    probe(u.toString(),{apikey:SUPABASE_KEY}),tidb()
   ]);
-  const locations=body=>[...(body||"").matchAll(/<loc>\\s*(https?:\\/\\/[^<]+)\\s*<\\/loc>/gi)].map(m=>m[1].trim());
+  const locations=body=>[...(body||"").matchAll(/<loc>\s*(https?:\/\/[^<]+)\s*<\/loc>/gi)].map(m=>m[1].trim());
   const newsLocations=locations(newsmap.body),siteLocations=locations(sitemap.body);
-  const articleUrl=newsLocations[0]||siteLocations.find(url=>/\\/article\\//i.test(url))||"";
+  const articleUrl=newsLocations[0]||siteLocations.find(url=>/\/article\//i.test(url))||"";
   const article=articleUrl?await probe(articleUrl):{url:"",status:0,ok:false,error:"No article URL found in either sitemap."};
   const checks=[
    {name:"Worker homepage",...home},{name:"robots.txt",...robots},{name:"sitemap.xml",...sitemap,locationCount:siteLocations.length},
