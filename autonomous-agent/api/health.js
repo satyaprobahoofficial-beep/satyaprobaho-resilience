@@ -29,7 +29,12 @@ module.exports = async function handler(req, res) {
   const html = home.body || "";
   const canonical = /<link[^>]+rel=["']canonical["'][^>]+href=["'][^"']+["']/i.test(html) || /<link[^>]+href=["'][^"']+["'][^>]+rel=["']canonical["']/i.test(html);
   const noindex = /<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noindex/i.test(html) || /<meta[^>]+content=["'][^"']*noindex[^"']*["'][^>]+name=["']robots["']/i.test(html);
-  const locs = [...(newsSitemap.body || "").matchAll(/<loc>\s*(https?:\/\/[^<]+)\s*<\/loc>/gi)].map(m => m[1].trim());
+  const extractLocations = body => [...(body || "").matchAll(/<loc>\s*(https?:\/\/[^<]+)\s*<\/loc>/gi)].map(m => m[1].trim());
+  const newsLocs = extractLocations(newsSitemap.body);
+  const sitemapLocs = extractLocations(sitemap.body);
+  // Google News sitemap only contains very recent original stories; use the
+  // regular sitemap to verify article routing when no fresh News URLs exist.
+  const locs = newsLocs.length ? newsLocs : sitemapLocs.filter(url => /\/article\//i.test(url));
   let article = null;
   if (locs.length) {
     try {
@@ -53,7 +58,7 @@ module.exports = async function handler(req, res) {
       { name: "Worker homepage", ...clean(home) },
       { name: "robots.txt", ...clean(robots) },
       { name: "sitemap.xml", ...clean(sitemap), locationCount: ((sitemap.body || "").match(/<loc>/gi) || []).length },
-      { name: "news-sitemap.xml", ...clean(newsSitemap), locationCount: locs.length },
+      { name: "news-sitemap.xml", ...clean(newsSitemap), locationCount: newsLocs.length, note: newsLocs.length ? "Recent news URLs are listed." : "No fresh Google News URLs; article validation uses the regular sitemap." },
       { name: "Sitemap article URL", ...(article || { ok: false, status: 0, error: "No article URL found in news-sitemap.xml" }) },
       { name: "Canonical ও noindex", ok: home.ok && canonical && !noindex, canonical, noindex, status: home.status },
       { name: "Googlebot response", ...clean(googlebotHome) },

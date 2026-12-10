@@ -38,19 +38,23 @@ module.exports=async function handler(req,res){
    probe(BASE+"/"),probe(BASE+"/robots.txt"),probe(BASE+"/sitemap.xml"),probe(BASE+"/news-sitemap.xml"),
    probe(u.toString(),{apikey:SUPABASE_KEY}),tidb()
   ]);
+  const locations=body=>[...(body||"").matchAll(/<loc>\s*(https?:\/\/[^<]+)\s*<\/loc>/gi)].map(m=>m[1].trim());
+  const newsLocations=locations(newsmap.body),siteLocations=locations(sitemap.body);
+  const articleUrl=newsLocations[0]||siteLocations.find(url=>/\/article\//i.test(url))||"";
+  const article=articleUrl?await probe(articleUrl):{url:"",status:0,ok:false,error:"No article URL found in either sitemap."};
   const checks=[
-   {name:"Worker homepage",...home},{name:"robots.txt",...robots},{name:"sitemap.xml",...sitemap},
-   {name:"news-sitemap.xml",...newsmap,locationCount:((newsmap.body||"").match(/<loc>/gi)||[]).length},
+   {name:"Worker homepage",...home},{name:"robots.txt",...robots},{name:"sitemap.xml",...sitemap,locationCount:siteLocations.length},
+   {name:"news-sitemap.xml",...newsmap,locationCount:newsLocations.length,note:newsLocations.length?"Recent news URLs are listed.":"No fresh Google News URLs; this is not itself a failure."},
+   {name:"Sitemap article URL",...article},
    {name:"Supabase Data API",...supa,note:supa.status===402?"HTTP 402: exceed_egress_quota; anon policy পরিবর্তনে ঠিক হবে না.":supa.ok?"Data API responded successfully.":"Data API response unsuccessful."}
   ];
   const issues=checks.filter(x=>!x.ok).map(x=>({severity:x.status===402?"critical":"warning",name:x.name,detail:x.note||x.error||("HTTP "+x.status)}));
-  if(checks[3].locationCount===0)issues.push({severity:"warning",name:"News sitemap articles",detail:"news-sitemap.xml-এ কোনো সংবাদ URL নেই।"});
   if(!db.ok)issues.push({severity:"critical",name:"TiDB connection",detail:db.detail});
   else if(!db.schemaMigrated)issues.push({severity:"critical",name:"TiDB schema incomplete",detail:"প্রয়োজনীয় ৩টি application table/column এখনো তৈরি হয়নি।"});
   const recommendations=[];
   if(supa.status===402)recommendations.push("Supabase quota restriction (HTTP 402): আগে নিরাপদ backup/export, তারপর TiDB-তে schema ও data migration এবং row-count/checksum parity যাচাই।");
   if(db.ok&&!db.schemaMigrated)recommendations.push("TiDB-তে news, imported_headlines ও video_studio_jobs-এর schema তৈরি করে constraints/indexes/access controls যাচাই করতে হবে।");
-  if(checks[3].locationCount===0)recommendations.push("Cloudflare Worker deployment ও news-sitemap generator পরীক্ষা করে প্রকাশিত সংবাদ URL অন্তর্ভুক্ত করতে হবে।");
+  if(!articleUrl||!article.ok)recommendations.push("সাধারণ sitemap.xml-এর canonical article URL এবং article route পরীক্ষা করে ঠিক করতে হবে।");
   return res.status(200).json({
    ok:true,command:raw,intent:kind,checkedAt:new Date().toISOString(),
    summary:issues.length?issues.length+"টি সমস্যা/অসম্পূর্ণতা শনাক্ত হয়েছে।":"বর্তমান পরীক্ষায় কোনো ব্যর্থ check পাওয়া যায়নি।",
@@ -61,7 +65,7 @@ module.exports=async function handler(req,res){
    requiredCapabilities:kind==="repair"?["সীমিত-অনুমতির GitHub code editor","Vercel preview deploy ও rollback access","TiDB migration runner এবং backup/restore যাচাই","প্রতিটি পরিবর্তনের আগে অনুমোদন ও audit log"]:[],
    fallbackPlan:supa.status===402?["Supabase-এ HTTP 402 থাকা অবস্থায় TiDB-কে live database হিসেবে চালু করবেন না; সেখানে core table/data নেই।","Worker-এর বর্তমান public static/cache output সাময়িকভাবে চালু রাখুন; newsroom write/login-কে সচল বলে দেখাবেন না।","Supabase owner-side backup/export অথবা provider quota পুনরুদ্ধারের পর সম্পূর্ণ schema, policies, functions ও data TiDB-তে migrate করুন।","row-count, checksum, sample article, login ও queue parity যাচাইয়ের পরই cutover করুন।"]:[],
    nextSafeStep:"Supabase quota recovery বা verified owner-side export → TiDB পূর্ণ schema/data migration → parity ও login/queue tests → অনুমোদিত একবারের cutover।",
-   diagnostics:{worker:home.status,robots:robots.status,sitemap:sitemap.status,newsSitemap:newsmap.status,newsSitemapCount:checks[3].locationCount,supabaseStatus:supa.status,tidbConnected:!!db.ok,tidbSchemaMigrated:!!db.schemaMigrated}
+   diagnostics:{worker:home.status,robots:robots.status,sitemap:sitemap.status,sitemapArticleFound:!!articleUrl,sitemapArticleStatus:article.status,newsSitemap:newsmap.status,newsSitemapCount:newsLocations.length,supabaseStatus:supa.status,tidbConnected:!!db.ok,tidbSchemaMigrated:!!db.schemaMigrated}
   });
  }catch(error){
   return res.status(503).json({ok:false,error:"COMMAND_EXECUTION_FAILED",message:"কমান্ড API-তে অভ্যন্তরীণ ত্রুটি হয়েছে।",detail:String(error&&error.message||error).slice(0,200)});

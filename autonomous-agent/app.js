@@ -14,23 +14,26 @@ const makeRow=(name,detail,ok)=>{
  row.append(left,right);list.append(row);
 };
 function renderIssues(db){
- const target=document.getElementById('issueList');target.innerHTML='';
+ const target=document.getElementById('issueList');if(!target)return;target.innerHTML='';
+ const connected=db.ok===true;
  const heading=document.createElement('b');heading.textContent='ডেটাবেস অবস্থা';target.append(heading);
  const note=document.createElement('p');
- note.textContent=db.schemaMigrated
-  ?'TiDB-তে প্রয়োজনীয় core table ও column পাওয়া গেছে। তবে Supabase-এর সঙ্গে row-count/data parity এখনো যাচাই হয়নি; তাই এটিকে সম্পূর্ণ migration বলা যাচ্ছে না।'
-  :'TiDB সংযুক্ত, কিন্তু প্রয়োজনীয় application schema অসম্পূর্ণ। Supabase-এর ডেটা অক্ষত আছে; backup ও compatibility যাচাই ছাড়া migration শুরু করা হয়নি।';
+ note.textContent=!connected
+  ?'TiDB সংযোগ পাওয়া যায়নি। Supabase-এর বিদ্যমান ডেটা অক্ষত আছে; কোনো migration বা write operation চালানো হয়নি।'
+  :db.schemaMigrated
+   ?'TiDB-তে প্রয়োজনীয় core table ও column পাওয়া গেছে। তবে Supabase-এর সঙ্গে row-count/data parity এখনো যাচাই হয়নি; তাই এটিকে সম্পূর্ণ migration বলা যাচ্ছে না।'
+   :'TiDB সংযুক্ত, কিন্তু প্রয়োজনীয় application schema অসম্পূর্ণ। Supabase-এর ডেটা অক্ষত আছে; backup ও compatibility যাচাই ছাড়া migration শুরু করা হয়নি।';
  target.append(note);
  const grid=document.createElement('div');grid.className='check-list';
  const counts=db.rowCounts||{};
  [
-  ['TiDB connection','Connected · '+db.latencyMs+' ms',true],
-  ['Database',db.database,true],
-  ['Core tables present',String(db.publicTableCount)+' / 3',db.publicTableCount===3],
-  ['Required schema',db.schemaMigrated?'Verified':'Incomplete',db.schemaMigrated],
-  ['news rows',String(counts.news??'N/A'),db.schemaMigrated],
-  ['imported_headlines rows',String(counts.imported_headlines??'N/A'),db.schemaMigrated],
-  ['video_studio_jobs rows',String(counts.video_studio_jobs??'N/A'),db.schemaMigrated],
+  ['TiDB connection',connected?'Connected · '+(db.latencyMs??'?')+' ms':(db.message||db.code||'Disconnected'),connected],
+  ['Database',db.database||'Unavailable',connected&&!!db.database],
+  ['Core tables present',connected?String(db.publicTableCount??0)+' / 3':'Not checked',connected&&db.publicTableCount===3],
+  ['Required schema',connected?(db.schemaMigrated?'Verified':'Incomplete'):'Not checked',connected&&db.schemaMigrated],
+  ['news rows',connected?String(counts.news??'N/A'):'Not checked',connected&&db.schemaMigrated],
+  ['imported_headlines rows',connected?String(counts.imported_headlines??'N/A'):'Not checked',connected&&db.schemaMigrated],
+  ['video_studio_jobs rows',connected?String(counts.video_studio_jobs??'N/A'):'Not checked',connected&&db.schemaMigrated],
   ['Supabase data parity','Not verified',false]
  ].forEach(([name,value,ok])=>{
   const row=document.createElement('div'),label=document.createElement('span'),count=document.createElement('b');
@@ -38,7 +41,7 @@ function renderIssues(db){
  });
  target.append(grid);
  const tag=document.getElementById('tidbStatus');
- if(tag){tag.textContent='Connected · read-only';tag.className='tag ok';}
+ if(tag){tag.textContent=connected?'Connected · read-only':'Disconnected · read-only';tag.className=connected?'tag ok':'tag bad';}
 }
 async function runAudit(){
  if(auditBtn.disabled)return;
@@ -48,19 +51,23 @@ async function runAudit(){
  try{
   const [sr,dr]=await Promise.all([
    fetch('/api/health',{cache:'no-store'}),
-   fetch('/api/tidb-health',{cache:'no-store'})
+   fetch('/api/tidb-health',{cache:'no-store'}).catch(error=>({ok:false,status:0,json:async()=>({ok:false,message:error.message||'TiDB health request failed'})}))
   ]);
   if(!sr.ok)throw new Error('Website health API HTTP '+sr.status);
-  if(!dr.ok)throw new Error('TiDB health API HTTP '+dr.status);
-  const data=await sr.json(),db=await dr.json();list.innerHTML='';
-  data.checks.forEach(item=>makeRow(item.name,item.note||statusText(item)+(item.status?' · HTTP '+item.status:''),item.ok));
-  makeRow('TiDB Cloud database',db.ok?'সংযুক্ত · '+db.latencyMs+' ms · '+db.database:(db.message||db.code||'সংযোগ হয়নি'),db.ok);
-  if(db.ok)renderIssues(db);
-  const quota=data.checks.find(item=>item.name==='Supabase Data API');
+  const data=await sr.json();
+  let db={ok:false,message:'TiDB health response unavailable'};
+  try{db=await dr.json();}catch(error){db={ok:false,message:error.message||'TiDB health response was not valid JSON'};}
+  if(!dr.ok){db.ok=false;db.httpStatus=dr.status;db.message=db.message||db.error||('TiDB health API HTTP '+dr.status);}
+  list.innerHTML='';
+  (data.checks||[]).forEach(item=>makeRow(item.name,item.note||statusText(item)+(item.status?' · HTTP '+item.status:''),item.ok));
+  makeRow('TiDB Cloud database',db.ok?'সংযুক্ত · '+db.latencyMs+' ms · '+db.database:(db.message||db.code||'সংযোগ হয়নি'),db.ok===true);
+  renderIssues(db);
+  const quota=(data.checks||[]).find(item=>item.name==='Supabase Data API');
   if(quota&&quota.status===402)setAgentStatus('Audit active · Supabase quota blocked','bad');
+  else if(!db.ok)setAgentStatus('Audit active · TiDB connection failed','bad');
   else setAgentStatus('Read-only audit active · repairs disabled','ok');
   document.getElementById('lastAudit').textContent=new Date(data.checkedAt).toLocaleTimeString('bn-BD',{hour:'2-digit',minute:'2-digit'});
-  document.getElementById('activityList').textContent='ওয়েবসাইট, SEO, Supabase ও TiDB-এর read-only audit সম্পন্ন। কোনো ডেটা পরিবর্তন হয়নি।';
+  document.getElementById('activityList').textContent='ওয়েবসাইট, SEO, Supabase ও TiDB-এর read-only audit সম্পন্ন। কোনো ডেটা পরিবর্তন হয়নি।'+(!db.ok?' TiDB সংযোগ ব্যর্থ; বাকি পরীক্ষার ফলাফল আলাদাভাবে দেখানো হয়েছে।':'');
  }catch(error){
   list.innerHTML='';makeRow('অডিট',String(error.message),false);
   document.getElementById('activityList').textContent='Health API অনুপলব্ধ: '+String(error.message);
